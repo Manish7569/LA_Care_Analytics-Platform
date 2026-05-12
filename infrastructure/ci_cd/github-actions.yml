@@ -1,0 +1,74 @@
+name: L.A. Care AI Platform — CI/CD
+
+on:
+  push:    { branches: [main, develop] }
+  pull_request: { branches: [main] }
+
+env:
+  AWS_REGION: us-west-2
+  ECR_REPO:   lacare-ai-platform
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install -r requirements.txt pytest
+      - name: Data engine test
+        run: |
+          python -c "
+          from data.generators.engine import engine
+          engine.initialize(verbose=False)
+          s = engine.summary()
+          assert s['members'] > 0
+          assert s['claims'] > 0
+          assert s['hedis_measures'] > 0
+          print('✅ Data engine tests passed:', s)
+          "
+      - name: API test
+        run: |
+          python -c "
+          from app.main import app
+          routes = [r.path for r in app.routes]
+          assert '/api/summary' in routes
+          assert '/api/hedis/performance' in routes
+          assert '/api/models' in routes
+          print('✅ API route tests passed:', len(routes), 'routes')
+          "
+
+  build-push:
+    needs: test
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - run: |
+          docker build -f infrastructure/docker/Dockerfile -t $ECR_REPO .
+          docker tag $ECR_REPO:latest ${{ steps.ecr.outputs.registry }}/$ECR_REPO:${{ github.sha }}
+          docker push ${{ steps.ecr.outputs.registry }}/$ECR_REPO:${{ github.sha }}
+
+  deploy:
+    needs: build-push
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region:            ${{ env.AWS_REGION }}
+      - run: |
+          aws eks update-kubeconfig --name lacare-ai-eks --region $AWS_REGION
+          kubectl apply -f infrastructure/kubernetes/manifests/deployment.yaml
+          kubectl set image deployment/lacare-ai-app app=${{ steps.ecr.outputs.registry }}/$ECR_REPO:${{ github.sha }} -n lacare-ai
+          kubectl rollout status deployment/lacare-ai-app -n lacare-ai

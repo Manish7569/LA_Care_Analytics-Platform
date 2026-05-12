@@ -1,0 +1,28 @@
+version: '3.9'
+services:
+  app:
+    build: { context: ., dockerfile: infrastructure/docker/Dockerfile }
+    ports: ["8000:8000"]
+    environment: { ENVIRONMENT: production, PYTHONUNBUFFERED: "1" }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD","curl","-f","http://localhost:8000/api/summary"]
+      interval: 30s; retries: 3
+
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    ports: ["9090:9090"]
+    networks: [lacare-net]
+
+  grafana:
+    image: grafana/grafana:10.1.0
+    ports: ["3000:3000"]
+    environment: { GF_SECURITY_ADMIN_PASSWORD: "LACare2024!" }
+    volumes: [grafana-data:/var/lib/grafana]
+    networks: [lacare-net]
+
+networks:
+  lacare-net: { driver: bridge }
+
+volumes:
+  grafana-data:
